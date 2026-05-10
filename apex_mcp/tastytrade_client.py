@@ -12,6 +12,7 @@ import asyncio
 from typing import Optional
 from dotenv import load_dotenv
 from tastytrade import Session, DXLinkStreamer, Account
+from tastytrade.metrics import get_market_metrics
 from tastytrade.dxfeed import Quote
 
 load_dotenv()
@@ -130,4 +131,41 @@ async def get_positions() -> dict:
         "account_number": account.account_number,
         "position_count": len(positions),
         "positions": positions,
+    }
+
+async def get_iv_rank(ticker: str) -> dict:
+    """
+    Fetch implied volatility rank and percentile for a ticker.
+    
+    All values are returned on a 0-100 scale (e.g., iv_rank=38.4 means
+    current IV is at the 38th percentile of the past 52 weeks).
+    
+    IV rank uses the TOS methodology (the primary one Tastytrade exposes
+    in their UI). High IV rank (>50) means options are expensive relative
+    to recent history (favors selling premium). Low IV rank (<30) means
+    options are cheap (favors buying).
+    
+    Args:
+        ticker: stock symbol (e.g. "SPY", "AAPL"). Case-insensitive.
+    
+    Returns:
+        dict with: ticker, iv_rank, iv_percentile, implied_volatility,
+        liquidity_rank, beta
+    """
+    ticker = ticker.upper().strip()
+    session = get_session()
+    metrics = await get_market_metrics(session, [ticker])
+    if not metrics:
+        return {
+            "ticker": ticker,
+            "error": "No market metrics found for this ticker.",
+        }
+    m = metrics[0]
+    return {
+        "ticker": ticker,
+        "iv_rank": float(m.tos_implied_volatility_index_rank) * 100 if m.tos_implied_volatility_index_rank is not None else None,
+        "iv_percentile": float(m.implied_volatility_percentile) * 100 if m.implied_volatility_percentile is not None else None,
+        "implied_volatility": float(m.implied_volatility_index) * 100 if m.implied_volatility_index is not None else None,
+        "liquidity_rank": float(m.liquidity_rank) if m.liquidity_rank is not None else None,
+        "beta": float(m.beta) if m.beta is not None else None,
     }
