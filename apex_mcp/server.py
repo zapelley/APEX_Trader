@@ -11,7 +11,10 @@ Run as a standalone process:
 """
 
 from mcp.server.fastmcp import FastMCP
-from apex_mcp.tastytrade_client import get_quote as fetch_quote
+from apex_mcp.tastytrade_client import (
+    get_quote as fetch_quote,
+    get_balance as fetch_balance,
+)
 
 
 # Create the MCP server. The name appears in Claude's UI when the
@@ -50,6 +53,23 @@ async def get_quote(ticker: str) -> dict:
             "ticker": ticker.upper().strip(),
         }
 
+@mcp.tool()
+async def get_balance() -> dict:
+    """
+    Get the current account balance: cash, buying power, and net liquidating value.
+    
+    Use this to know how much capital is available before recommending a trade,
+    and to verify the account state matches the APEX Tracker. Returns the first
+    account on the user's session — multi-account selection is not supported in v1.
+    
+    Returns:
+        dict with: account_number, cash_balance, net_liquidating_value,
+        equity_buying_power, derivative_buying_power, maintenance_requirement
+    """
+    try:
+        return await fetch_balance()
+    except Exception as e:
+        return {"error": str(e)}
 
 if __name__ == "__main__":
     mcp.run()
