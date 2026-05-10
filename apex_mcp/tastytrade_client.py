@@ -4,12 +4,11 @@ Tastytrade client wrapper.
 Owns:
 - Authentication (loading credentials, creating Session)
 - Data-fetching helpers (get_quote, etc.)
+- Environment switching (prod vs sandbox via TASTYTRADE_USE_SANDBOX)
 
 Does NOT know about:
 - MCP protocol
 - How tools are exposed to Claude
-
-This separation lets us swap data sources later without touching tool code.
 """
 
 import os
@@ -19,34 +18,48 @@ from dotenv import load_dotenv
 from tastytrade import Session, DXLinkStreamer
 from tastytrade.dxfeed import Quote
 
-# Load environment variables from .env file at import time
 load_dotenv()
 
-# Module-level cache for the Session — we only want to create one per
-# process. Tastytrade auth has rate limits and the Session manages its own
-# token refresh internally, so reusing one is the right pattern.
+# Module-level cache for the Session
 _session: Optional[Session] = None
+
+
+def _is_sandbox() -> bool:
+    """Read TASTYTRADE_USE_SANDBOX env var. Returns True only for explicit 'true'."""
+    return os.environ.get("TASTYTRADE_USE_SANDBOX", "false").lower() == "true"
 
 
 def get_session() -> Session:
     """
     Return a cached, authenticated Tastytrade Session.
-    Creates the session on first call; returns the same instance on subsequent calls.
     
-    Raises KeyError if required env vars aren't set, with a helpful message.
+    Reads TASTYTRADE_USE_SANDBOX to decide which credentials to use.
+    When sandbox=true, also passes is_test=True to the SDK so it routes
+    requests to api.cert.tastyworks.com instead of the production endpoint.
     """
     global _session
     if _session is None:
+        sandbox = _is_sandbox()
+        prefix = "TASTYTRADE_SANDBOX_" if sandbox else "TASTYTRADE_PROD_"
+        secret_var = f"{prefix}CLIENT_SECRET"
+        token_var = f"{prefix}REFRESH_TOKEN"
+        
         try:
-            client_secret = os.environ["TASTYTRADE_CLIENT_SECRET"]
-            refresh_token = os.environ["TASTYTRADE_REFRESH_TOKEN"]
+            client_secret = os.environ[secret_var]
+            refresh_token = os.environ[token_var]
         except KeyError as e:
+            env_label = "sandbox" if sandbox else "production"
             raise KeyError(
                 f"Missing required environment variable: {e}. "
-                "Set TASTYTRADE_CLIENT_SECRET and TASTYTRADE_REFRESH_TOKEN "
-                "in your .env file or shell environment."
+                f"Running in {env_label} mode — set {secret_var} and "
+                f"{token_var} in your .env file or shell environment."
             )
-        _session = Session(client_secret, refresh_token)
+        
+        _session = Session(
+            client_secret,
+            refresh_token,
+            is_test=sandbox,
+        )
     return _session
 
 
@@ -54,16 +67,7 @@ async def get_quote(ticker: str, timeout_seconds: float = 5.0) -> dict:
     """
     Fetch a real-time quote for a single ticker.
     
-    Args:
-        ticker: Symbol to quote (e.g. "SPY", "NVDA"). Case-insensitive.
-        timeout_seconds: How long to wait for the quote before giving up.
-    
-    Returns:
-        dict with keys: ticker, bid, ask, mid (computed), spread (computed)
-    
-    Raises:
-        asyncio.TimeoutError: if no quote arrives within the timeout
-        Exception: any underlying Tastytrade SDK error is propagated
+    Note: in sandbox mode, quotes are 15-minute delayed (per Tastytrade).
     """
     ticker = ticker.upper().strip()
     session = get_session()
