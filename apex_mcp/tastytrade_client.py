@@ -12,8 +12,9 @@ import asyncio
 from typing import Optional
 from dotenv import load_dotenv
 from tastytrade import Session, DXLinkStreamer, Account
+from tastytrade.instruments import NestedOptionChain
 from tastytrade.metrics import get_market_metrics
-from tastytrade.dxfeed import Quote
+from tastytrade.dxfeed import Quote, Greeks
 
 load_dotenv()
 
@@ -168,4 +169,240 @@ async def get_iv_rank(ticker: str) -> dict:
         "implied_volatility": float(m.implied_volatility_index) * 100 if m.implied_volatility_index is not None else None,
         "liquidity_rank": float(m.liquidity_rank) if m.liquidity_rank is not None else None,
         "beta": float(m.beta) if m.beta is not None else None,
+    }
+async def get_expirations(ticker: str) -> dict:
+    """
+    Fetch all available options expirations for a ticker.
+    
+    Returns expiry metadata Claude can use to pick the right expiry
+    before calling get_options_chain.
+    
+    Args:
+        ticker: stock or ETF symbol (e.g. "SPY", "NVDA"). Case-insensitive.
+    
+    Returns:
+        dict with:
+            ticker
+            underlying_symbol: same as ticker (verified canonical form)
+            shares_per_contract: usually 100, sometimes different for special cases
+            expirations: list of dicts with:
+                expiration_date (ISO date string)
+                days_to_expiration
+                expiration_type (Regular / Weekly / Quarterly)
+                settlement_type
+                strike_count: how many strikes available at this expiry
+    """
+    ticker = ticker.upper().strip()
+    session = get_session()
+    chains = await NestedOptionChain.get(session, ticker)
+    if not chains:
+        return {
+            "ticker": ticker,
+            "error": f"No options chain found for {ticker}. Ticker may not have listed options.",
+        }
+    chain = chains[0]
+    expirations = []
+    for exp in chain.expirations:
+        expirations.append({
+            "expiration_date": exp.expiration_date.isoformat(),
+            "days_to_expiration": exp.days_to_expiration,
+            "expiration_type": exp.expiration_type,
+            "settlement_type": exp.settlement_type,
+            "strike_count": len(exp.strikes),
+        })
+    expirations.sort(key=lambda e: e["days_to_expiration"])
+    return {
+        "ticker": ticker,
+        "underlying_symbol": chain.underlying_symbol,
+        "shares_per_contract": chain.shares_per_contract,
+        "expirations": expirations,
+    }
+async def get_options_chain(
+    ticker: str,
+    expiry: str,
+    strike_count: int = 20,
+    moneyness_range: float = 0.20,
+    timeout_seconds: float = 8.0,
+) -> dict:
+    """
+    Fetch the options chain for one ticker and expiry, with live quotes
+    and Greeks for strikes near the money.
+    
+    Args:
+        ticker: stock or ETF symbol (e.g. "SPY"). Case-insensitive.
+        expiry: ISO date string (e.g. "2026-06-19"). Must be a valid
+            expiry from get_expirations(); won't auto-fallback.
+        strike_count: max number of strikes to return, centered on spot.
+            Default 20 (10 above, 10 below). Set higher for wide views.
+        moneyness_range: filter strikes to within +/- this fraction of spot.
+            Default 0.20 = within +/-20% of spot. Cuts noise from deep OTM/ITM
+            strikes that rarely matter.
+        timeout_seconds: max time to wait for all quotes to arrive.
+            Default 8s. Strikes without quotes by timeout return None values.
+    
+    Returns:
+        dict with:
+            ticker, expiry, days_to_expiration
+            spot_price: current underlying price (mid of bid/ask)
+            strike_count: how many strikes actually returned
+            strikes: list of strike dicts, each with:
+                strike_price
+                call: {bid, ask, volatility, delta} (any may be None)
+                put:  {bid, ask, volatility, delta} (any may be None)
+    """
+    from datetime import date
+    ticker = ticker.upper().strip()
+    
+    # Parse expiry input
+    try:
+        target_expiry = date.fromisoformat(expiry)
+    except ValueError:
+        return {
+            "ticker": ticker,
+            "error": f"Invalid expiry format: {expiry!r}. Use ISO date like '2026-06-19'.",
+        }
+    
+    session = get_session()
+    
+    # Step 1: get current spot price
+    spot_quote = await get_quote(ticker)
+    if spot_quote.get("mid") is None:
+        return {
+            "ticker": ticker,
+            "error": f"Could not get spot price for {ticker}.",
+        }
+    spot = spot_quote["mid"]
+    
+    # Step 2: get chain structure
+    chains = await NestedOptionChain.get(session, ticker)
+    if not chains:
+        return {
+            "ticker": ticker,
+            "error": f"No options chain for {ticker}.",
+        }
+    chain = chains[0]
+    
+    # Step 3: find the matching expiration
+    matching_exp = None
+    for exp in chain.expirations:
+        if exp.expiration_date == target_expiry:
+            matching_exp = exp
+            break
+    if matching_exp is None:
+        available = sorted(
+            e.expiration_date.isoformat() for e in chain.expirations
+        )[:10]
+        return {
+            "ticker": ticker,
+            "error": (
+                f"No expiry found for {expiry}. "
+                f"Use get_expirations() to see options. "
+                f"Nearest available: {available}"
+            ),
+        }
+    
+    # Step 4: filter strikes by moneyness, take N nearest to spot
+    min_strike = spot * (1 - moneyness_range)
+    max_strike = spot * (1 + moneyness_range)
+    in_range = [
+        s for s in matching_exp.strikes
+        if min_strike <= float(s.strike_price) <= max_strike
+    ]
+    in_range.sort(key=lambda s: abs(float(s.strike_price) - spot))
+    selected = in_range[:strike_count]
+    selected.sort(key=lambda s: float(s.strike_price))
+    
+    if not selected:
+        return {
+            "ticker": ticker,
+            "expiry": expiry,
+            "error": (
+                f"No strikes within +/-{moneyness_range:.0%} of spot ${spot:.2f}."
+            ),
+        }
+    
+    # Step 5: collect symbols for streamer subscription
+    symbols = []
+    symbol_to_strike = {}
+    for strike in selected:
+        symbols.append(strike.call_streamer_symbol)
+        symbols.append(strike.put_streamer_symbol)
+        symbol_to_strike[strike.call_streamer_symbol] = ("call", float(strike.strike_price))
+        symbol_to_strike[strike.put_streamer_symbol] = ("put", float(strike.strike_price))
+    
+    # Step 6: subscribe and collect Quote + Greeks events
+    quotes_by_symbol = {}
+    greeks_by_symbol = {}
+    expected_quote_count = len(symbols)
+    expected_greeks_count = len(symbols)
+    
+    async def collect_events(streamer):
+        """Pull events until we have everything or timeout fires."""
+        async for event in streamer.listen(Quote):
+            if event.event_symbol in symbol_to_strike:
+                quotes_by_symbol[event.event_symbol] = event
+                if (
+                    len(quotes_by_symbol) >= expected_quote_count
+                    and len(greeks_by_symbol) >= expected_greeks_count
+                ):
+                    return
+    
+    async def collect_greeks(streamer):
+        async for event in streamer.listen(Greeks):
+            if event.event_symbol in symbol_to_strike:
+                greeks_by_symbol[event.event_symbol] = event
+                if (
+                    len(quotes_by_symbol) >= expected_quote_count
+                    and len(greeks_by_symbol) >= expected_greeks_count
+                ):
+                    return
+    
+    async with DXLinkStreamer(session) as streamer:
+        await streamer.subscribe(Quote, symbols)
+        await streamer.subscribe(Greeks, symbols)
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    collect_events(streamer),
+                    collect_greeks(streamer),
+                ),
+                timeout=timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            pass  # Return whatever we collected; missing strikes get None
+    
+    # Step 7: assemble response
+    def _safe_float(v):
+        return float(v) if v is not None else None
+    
+    strikes_out = []
+    for strike in selected:
+        call_q = quotes_by_symbol.get(strike.call_streamer_symbol)
+        call_g = greeks_by_symbol.get(strike.call_streamer_symbol)
+        put_q = quotes_by_symbol.get(strike.put_streamer_symbol)
+        put_g = greeks_by_symbol.get(strike.put_streamer_symbol)
+        
+        strikes_out.append({
+            "strike_price": float(strike.strike_price),
+            "call": {
+                "bid": _safe_float(call_q.bid_price) if call_q else None,
+                "ask": _safe_float(call_q.ask_price) if call_q else None,
+                "volatility": _safe_float(call_g.volatility) if call_g else None,
+                "delta": _safe_float(call_g.delta) if call_g else None,
+            },
+            "put": {
+                "bid": _safe_float(put_q.bid_price) if put_q else None,
+                "ask": _safe_float(put_q.ask_price) if put_q else None,
+                "volatility": _safe_float(put_g.volatility) if put_g else None,
+                "delta": _safe_float(put_g.delta) if put_g else None,
+            },
+        })
+    
+    return {
+        "ticker": ticker,
+        "expiry": expiry,
+        "days_to_expiration": matching_exp.days_to_expiration,
+        "spot_price": spot,
+        "strike_count": len(strikes_out),
+        "strikes": strikes_out,
     }

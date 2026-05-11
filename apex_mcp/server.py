@@ -16,6 +16,8 @@ from apex_mcp.tastytrade_client import (
     get_balance as fetch_balance,
     get_positions as fetch_positions,
     get_iv_rank as fetch_iv_rank,
+    get_expirations as fetch_expirations,
+    get_options_chain as fetch_options_chain,
 )
 
 # Create the MCP server. The name appears in Claude's UI when the
@@ -118,6 +120,101 @@ async def get_iv_rank(ticker: str) -> dict:
         return await fetch_iv_rank(ticker)
     except Exception as e:
         return {"error": str(e), "ticker": ticker.upper().strip()}
+
+@mcp.tool()
+async def get_expirations(ticker: str) -> dict:
+    """
+    Get available options expirations for a ticker.
+    
+    Use this BEFORE get_options_chain to pick which expiry to query.
+    Returns expiry date, days to expiration, type (Weekly/Regular/Quarterly),
+    and number of available strikes for each expiration.
+    
+    For most APEX trades, you want a regular monthly expiration 30-60 days
+    out (favors theta), or a weekly expiration if trading a specific catalyst.
+    
+    Args:
+        ticker: stock or ETF symbol (e.g. "SPY", "NVDA")
+    
+    Returns:
+        dict with ticker, shares_per_contract, and a sorted list of expirations
+        (soonest first) each containing date, DTE, type, and strike count.
+    """
+    try:
+        return await fetch_expirations(ticker)
+    except Exception as e:
+        return {"error": str(e), "ticker": ticker.upper().strip()}
+
+@mcp.tool()
+async def get_expirations(ticker: str) -> dict:
+    """
+    Get available options expirations for a ticker.
+    
+    Use this BEFORE get_options_chain to pick which expiry to query.
+    Returns expiry date, days to expiration, type (Weekly/Regular/Quarterly),
+    and number of available strikes for each expiration.
+    
+    For most APEX trades, prefer a Regular monthly expiration 30-60 days
+    out (favors theta capture), or a Weekly expiration if trading a specific
+    catalyst window. Avoid 0-3 DTE expirations unless explicitly day-trading.
+    
+    Args:
+        ticker: stock or ETF symbol (e.g. "SPY", "NVDA")
+    
+    Returns:
+        dict with ticker, shares_per_contract, and a sorted list of expirations
+        (soonest first) each with date, DTE, type, and strike count.
+    """
+    try:
+        return await fetch_expirations(ticker)
+    except Exception as e:
+        return {"error": str(e), "ticker": ticker.upper().strip()}
+
+
+@mcp.tool()
+async def get_options_chain(
+    ticker: str,
+    expiry: str,
+    strike_count: int = 20,
+    moneyness_range: float = 0.20,
+) -> dict:
+    """
+    Get the options chain for one ticker and expiry with live quotes and Greeks.
+    
+    Returns the N strikes nearest to spot, filtered to within +/- moneyness_range
+    of spot price. Each strike includes call and put bid/ask/volatility/delta.
+    Strikes without quotes within the timeout return None for missing fields.
+    
+    Call get_expirations FIRST to pick a valid expiry, then call this with
+    that expiry's ISO date string.
+    
+    Args:
+        ticker: stock or ETF symbol (e.g. "SPY")
+        expiry: ISO date string (e.g. "2026-06-19"). Must match an actual
+            expiration from get_expirations().
+        strike_count: number of strikes to return, centered on spot.
+            Default 20 (10 above, 10 below).
+        moneyness_range: filter strikes to within this fraction of spot.
+            Default 0.20 (+/- 20%). Increase for more strikes; decrease for
+            tighter ATM view.
+    
+    Returns:
+        dict with ticker, expiry, days_to_expiration, spot_price, strike_count,
+        and strikes list. Each strike has strike_price, call dict, put dict.
+        Each call/put dict has bid, ask, volatility (IV as 0-1 fraction), delta.
+    """
+    try:
+        return await fetch_options_chain(
+            ticker, expiry,
+            strike_count=strike_count,
+            moneyness_range=moneyness_range,
+        )
+    except Exception as e:
+        return {
+            "error": str(e),
+            "ticker": ticker.upper().strip(),
+            "expiry": expiry,
+        }
 
 if __name__ == "__main__":
     mcp.run()
