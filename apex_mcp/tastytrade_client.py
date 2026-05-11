@@ -406,3 +406,128 @@ async def get_options_chain(
         "strike_count": len(strikes_out),
         "strikes": strikes_out,
     }
+
+
+async def get_option_quote(
+    ticker: str,
+    expiry: str,
+    strike: float,
+    option_type: str,
+    timeout_seconds: float = 5.0,
+) -> dict:
+    """
+    Fetch a quote for one specific options contract.
+    
+    Args:
+        ticker: underlying symbol (e.g. "NVDA")
+        expiry: ISO date string (e.g. "2026-06-19")
+        strike: strike price as a number (e.g. 180)
+        option_type: "call" or "put" (case-insensitive)
+        timeout_seconds: max wait for quote and Greeks events
+    
+    Returns:
+        dict with: ticker, expiry, strike, option_type, bid, ask, mid,
+        spread, volatility (0-1 fraction), delta
+    """
+    from datetime import date
+    
+    ticker = ticker.upper().strip()
+    option_type = option_type.lower().strip()
+    if option_type not in ("call", "put"):
+        return {
+            "error": f"option_type must be 'call' or 'put', got {option_type!r}.",
+            "ticker": ticker,
+        }
+    
+    try:
+        target_expiry = date.fromisoformat(expiry)
+    except ValueError:
+        return {
+            "error": f"Invalid expiry format: {expiry!r}. Use ISO date like '2026-06-19'.",
+            "ticker": ticker,
+        }
+    
+    session = get_session()
+    chains = await NestedOptionChain.get(session, ticker)
+    if not chains:
+        return {"error": f"No options chain for {ticker}.", "ticker": ticker}
+    chain = chains[0]
+    
+    matching_exp = None
+    for exp in chain.expirations:
+        if exp.expiration_date == target_expiry:
+            matching_exp = exp
+            break
+    if matching_exp is None:
+        return {
+            "error": f"No expiry {expiry} for {ticker}. Use get_expirations() to see available.",
+            "ticker": ticker,
+        }
+    
+    matching_strike = None
+    for s in matching_exp.strikes:
+        if abs(float(s.strike_price) - strike) < 0.001:
+            matching_strike = s
+            break
+    if matching_strike is None:
+        available_strikes = sorted({float(s.strike_price) for s in matching_exp.strikes})
+        return {
+            "error": f"Strike {strike} not found for {ticker} {expiry}. "
+                     f"Nearest available: {available_strikes[:5]}",
+            "ticker": ticker,
+        }
+    
+    streamer_symbol = (
+        matching_strike.call_streamer_symbol if option_type == "call"
+        else matching_strike.put_streamer_symbol
+    )
+    
+    quote_event = None
+    greeks_event = None
+    
+    async def collect_quote(streamer):
+        nonlocal quote_event
+        async for event in streamer.listen(Quote):
+            if event.event_symbol == streamer_symbol:
+                quote_event = event
+                if greeks_event is not None:
+                    return
+    
+    async def collect_greeks(streamer):
+        nonlocal greeks_event
+        async for event in streamer.listen(Greeks):
+            if event.event_symbol == streamer_symbol:
+                greeks_event = event
+                if quote_event is not None:
+                    return
+    
+    async with DXLinkStreamer(session) as streamer:
+        await streamer.subscribe(Quote, [streamer_symbol])
+        await streamer.subscribe(Greeks, [streamer_symbol])
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(collect_quote(streamer), collect_greeks(streamer)),
+                timeout=timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            pass
+    
+    bid = float(quote_event.bid_price) if quote_event and quote_event.bid_price else None
+    ask = float(quote_event.ask_price) if quote_event and quote_event.ask_price else None
+    mid = (bid + ask) / 2 if bid and ask else None
+    spread = (ask - bid) if bid and ask else None
+    volatility = float(greeks_event.volatility) if greeks_event else None
+    delta = float(greeks_event.delta) if greeks_event else None
+    
+    return {
+        "ticker": ticker,
+        "expiry": expiry,
+        "strike": strike,
+        "option_type": option_type,
+        "bid": bid,
+        "ask": ask,
+        "mid": mid,
+        "spread": spread,
+        "volatility": volatility,
+        "delta": delta,
+    }

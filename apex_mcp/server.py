@@ -18,6 +18,7 @@ from apex_mcp.tastytrade_client import (
     get_iv_rank as fetch_iv_rank,
     get_expirations as fetch_expirations,
     get_options_chain as fetch_options_chain,
+    get_option_quote as fetch_option_quote,
 )
 
 # Create the MCP server. The name appears in Claude's UI when the
@@ -214,6 +215,43 @@ async def get_options_chain(
             "error": str(e),
             "ticker": ticker.upper().strip(),
             "expiry": expiry,
+        }
+
+@mcp.tool()
+async def get_option_quote(
+    ticker: str,
+    expiry: str,
+    strike: float,
+    option_type: str,
+) -> dict:
+    """
+    Get a quote for a single specific options contract.
+    
+    Use when you already know the exact contract you want to query — for
+    example, verifying current premium on an existing position before
+    a stop-loss exit, or checking a specific strike Claude recommended
+    earlier. For exploring multiple strikes, use get_options_chain.
+    
+    Args:
+        ticker: underlying symbol (e.g. "NVDA")
+        expiry: ISO date string (e.g. "2026-06-19"). Must match a real expiry.
+        strike: strike price as a number (e.g. 180 for the $180 strike)
+        option_type: "call" or "put" (case-insensitive)
+    
+    Returns:
+        dict with ticker, expiry, strike, option_type, bid, ask, mid, spread,
+        volatility (IV as 0-1 fraction), delta. Any field may be None if
+        quotes weren't available within the timeout.
+    """
+    try:
+        return await fetch_option_quote(ticker, expiry, strike, option_type)
+    except Exception as e:
+        return {
+            "error": str(e),
+            "ticker": ticker.upper().strip(),
+            "expiry": expiry,
+            "strike": strike,
+            "option_type": option_type,
         }
 
 if __name__ == "__main__":
