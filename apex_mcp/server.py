@@ -26,10 +26,12 @@ from apex_mcp.tastytrade_client import (
 # Create the MCP server. The name appears in Claude's UI when the
 # connector is enabled.
 mcp = FastMCP(
-    "apex_trading",
+    "apex_mcp",
     host=os.environ.get("MCP_HOST", "0.0.0.0"),
     port=int(os.environ.get("PORT", "8000")),
+    stateless_http=True,
 )
+
 
 @mcp.tool()
 async def get_quote(ticker: str) -> dict:
