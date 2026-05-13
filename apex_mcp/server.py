@@ -1,7 +1,7 @@
 """
 APEX Tastytrade MCP Server.
 
-Exposes Tastytrade market data as MCP tools that Claude can call.
+Exposes Tastytrade market data as MCP tools that Claude can call.s
 
 Run locally for development:
     mcp dev apex_mcp/server.py
@@ -9,6 +9,8 @@ Run locally for development:
 Run as a standalone process:
     python -m apex_mcp.server
 """
+
+import os
 
 from mcp.server.fastmcp import FastMCP
 from apex_mcp.tastytrade_client import (
@@ -23,8 +25,11 @@ from apex_mcp.tastytrade_client import (
 
 # Create the MCP server. The name appears in Claude's UI when the
 # connector is enabled.
-mcp = FastMCP("apex-trading")
-
+mcp = FastMCP(
+    "apex_trading",
+    host=os.environ.get("MCP_HOST", "0.0.0.0"),
+    port=int(os.environ.get("PORT", "8000")),
+)
 
 @mcp.tool()
 async def get_quote(ticker: str) -> dict:
@@ -119,30 +124,6 @@ async def get_iv_rank(ticker: str) -> dict:
     """
     try:
         return await fetch_iv_rank(ticker)
-    except Exception as e:
-        return {"error": str(e), "ticker": ticker.upper().strip()}
-
-@mcp.tool()
-async def get_expirations(ticker: str) -> dict:
-    """
-    Get available options expirations for a ticker.
-    
-    Use this BEFORE get_options_chain to pick which expiry to query.
-    Returns expiry date, days to expiration, type (Weekly/Regular/Quarterly),
-    and number of available strikes for each expiration.
-    
-    For most APEX trades, you want a regular monthly expiration 30-60 days
-    out (favors theta), or a weekly expiration if trading a specific catalyst.
-    
-    Args:
-        ticker: stock or ETF symbol (e.g. "SPY", "NVDA")
-    
-    Returns:
-        dict with ticker, shares_per_contract, and a sorted list of expirations
-        (soonest first) each containing date, DTE, type, and strike count.
-    """
-    try:
-        return await fetch_expirations(ticker)
     except Exception as e:
         return {"error": str(e), "ticker": ticker.upper().strip()}
 
@@ -255,4 +236,8 @@ async def get_option_quote(
         }
 
 if __name__ == "__main__":
-    mcp.run()
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport == "streamable-http":
+        mcp.run(transport="streamable-http")
+    else:
+        mcp.run()
