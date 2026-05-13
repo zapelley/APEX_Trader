@@ -1,0 +1,31 @@
+# Secrets — NEVER ship these in an image
+.env
+.env.local
+.env.*.local
+
+# Python artifacts
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+# Virtual environment (Docker has its own Python)
+venv/
+.venv/
+
+# Version control
+.git/
+.gitignore
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+
+# Tests don't belong in production
+test_*.py
+
+# Documentation
+README.md
+*.md
