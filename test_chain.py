@@ -1,6 +1,6 @@
 """Smoke test of get_options_chain."""
 import asyncio
-from apex_mcp.tastytrade_client import _is_sandbox, get_options_chain, get_expirations
+from apex_mcp.mcp_clients.tastytrade import _is_sandbox, get_options_chain, get_expirations
 
 
 async def main():

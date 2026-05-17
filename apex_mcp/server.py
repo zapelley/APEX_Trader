@@ -13,7 +13,7 @@ Run as a standalone process:
 import os
 
 from mcp.server.fastmcp import FastMCP
-from apex_mcp.tastytrade_client import (
+from apex_mcp.mcp_clients.tastytrade import (
     get_quote as fetch_quote,
     get_balance as fetch_balance,
     get_positions as fetch_positions,

@@ -1,6 +1,6 @@
 """Smoke test of get_positions."""
 import asyncio
-from apex_mcp.tastytrade_client import _is_sandbox, get_positions
+from apex_mcp.mcp_clients.tastytrade import _is_sandbox, get_positions
 
 
 async def main():

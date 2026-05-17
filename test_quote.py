@@ -3,7 +3,7 @@ Smoke test of authentication and a single quote fetch.
 Routes to sandbox or production based on TASTYTRADE_USE_SANDBOX in .env.
 """
 import asyncio
-from apex_mcp.tastytrade_client import _is_sandbox, get_quote
+from apex_mcp.mcp_clients.tastytrade import _is_sandbox, get_quote
 
 
 async def main():

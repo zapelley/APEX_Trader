@@ -1,6 +1,6 @@
 """Smoke test of get_iv_rank."""
 import asyncio
-from apex_mcp.tastytrade_client import _is_sandbox, get_iv_rank
+from apex_mcp.mcp_clients.tastytrade import _is_sandbox, get_iv_rank
 
 
 async def main():

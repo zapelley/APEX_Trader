@@ -1,6 +1,6 @@
 """Quick smoke test of the new tastytrade_client module."""
 import asyncio
-from apex_mcp.tastytrade_client import get_quote
+from apex_mcp.mcp_clients.tastytrade import get_quote
 
 
 async def main():
